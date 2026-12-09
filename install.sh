@@ -112,20 +112,28 @@ t_install_id() {
   [ "$r" -eq 0 ] && t_is_id "$id" && { printf '%s' "$id"; return 0; }
   new="$(t_uuid)" || return 1
   mkdir -p "$HOME/.layr8" 2>/dev/null || return 1
-  if mkdir "$f.lock" 2>/dev/null; then
-    # t_unlock is the one way out of the lock: it removes the temporary file
-    # and the lock, after a rename, a failure or a HUP, INT or TERM. (SIGKILL
-    # and power loss cannot be caught: they can leave both behind.)
-    tmp="$HOME/.layr8/.install-id.$$"
-    trap 't_unlock; exit 1' HUP INT TERM
-    r=0; t_read_id || r=$?
-    if [ "$r" -eq 1 ] || { [ "$r" -eq 0 ] && ! t_is_id "$id"; }; then
-      rm -f "$tmp" 2>/dev/null
-      { (set -C; printf '%s\n' "$new" > "$tmp") && mv -f "$tmp" "$f"; } 2>/dev/null || :
-    fi
+  # Only a run that decides the ID under the lock may report one. A run that
+  # finds the lock taken, or whose read under it fails, is done: it does not
+  # look again, even if another run has published an ID by then (LAYR8-4860).
+  mkdir "$f.lock" 2>/dev/null || return 1
+  # t_unlock is the one way out of the lock: it removes the temporary file
+  # and the lock, after a rename, a failure or a HUP, INT or TERM. (SIGKILL
+  # and power loss cannot be caught: they can leave both behind.)
+  tmp="$HOME/.layr8/.install-id.$$"
+  trap 't_unlock; exit 1' HUP INT TERM
+  r=0; t_read_id || r=$?
+  if [ "$r" -eq 2 ]; then
     t_unlock
+    return 1
   fi
-  t_read_id && t_is_id "$id" && printf '%s' "$id"
+  if [ "$r" -eq 1 ] || ! t_is_id "$id"; then
+    rm -f "$tmp" 2>/dev/null
+    { (set -C; printf '%s\n' "$new" > "$tmp") && mv -f "$tmp" "$f"; } 2>/dev/null || :
+    # Read back what is there now, still under the lock.
+    t_read_id && t_is_id "$id" || id=""
+  fi
+  t_unlock
+  [ -n "$id" ] && printf '%s' "$id"
 }
 
 t_setup() {
